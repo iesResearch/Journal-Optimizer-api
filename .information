@@ -1,0 +1,260 @@
+gunicorn main:app --workers 2 --worker-class uvicorn.workers.UvicornWorker --bind 0.0.0.0:8786 --daemon
+線上的版本執行如果要看文件要導入環境變數
+ENVIRONMENT=production gunicorn main:app --workers 2 --worker-class uvicorn.workers.UvicornWorker --bind 0.0.0.0:8786 --daemon
+因為線上那台是python3.9 要先啟用venv
+
+ENVIRONMENT=production uvicorn main:app --reload --host 0.0.0.0 --port 8786 --workers 4 --forwarded-allow-ips='*'
+ENVIRONMENT=production uvicorn main:app --reload --host 0.0.0.0 --port 8786 --forwarded-allow-ips='*' &
+nohup bash -c 'ENVIRONMENT=production uvicorn main:app --reload --host 0.0.0.0 --port 8786 --forwarded-allow-ips="*"' &
+nohup gunicorn -w 1 -k uvicorn.workers.UvicornWorker main:app --bind 0.0.0.0:8790 &
+
+# 2025年版本使用8791 port
+source .venv/bin/activate
+
+
+source .venv/bin/activate
+
+# 🔧 重要：部署前先更新依賴（修復 bcrypt 兼容性問題）
+# 方法 1：使用修復腳本（推薦）
+chmod +x fix_bcrypt_online.sh
+./fix_bcrypt_online.sh
+
+# 方法 2：手動修復（降級 bcrypt 到 4.x，避免 5.0 兼容性問題）
+uv pip uninstall -y bcrypt passlib
+uv pip install --no-cache-dir "bcrypt>=4.0.0,<5.0.0" "passlib[bcrypt]>=1.7.4"
+
+# 驗證版本
+python check_bcrypt_version.py
+uv pip show bcrypt passlib
+
+uvicorn main:app --host 0.0.0.0 --port 8790 --reload
+# 啟動 FastAPI 服務
+nohup env ENVIRONMENT=production uv run gunicorn -w 1 -k uvicorn.workers.UvicornWorker main:app --bind 0.0.0.0:8791 > app.log 2>&1 &
+
+# 啟動 AI 服務（Flask）- ⚠️ 必須設置 ENVIRONMENT=production 以使用正確的資料庫端口
+cd maiAgent_test && 
+nohup env ENVIRONMENT=production uv run python api_server.py > ai_service.log 2>&1 &
+
+#DB check
+cd /opt/postgres
+
+# 建議指定 service 名稱
+sudo docker compose ps
+sudo docker compose up -d pgvector5432
+
+# 启动 AI 服务 (Flask - Port 5000)
+# 注意：命令末尾的 & 符号必须有，否则会占用终端
+# ⚠️ 必須設置 ENVIRONMENT=production 以使用正確的資料庫端口（5432）
+nohup env ENVIRONMENT=production uv run python api_server.py > ai_service.log 2>&1 &
+
+# ========== 新增 API - Journal Publications ==========
+# 期刊出版物管理 API
+# 路由文件: routers/year_2025/journal_publications.py
+# 文档: 
+#   - API 使用說明: docs/journal_publications_api_usage.md
+#   - 文件模板說明: docs/journal_publications_file_template.md
+# 
+# 主要功能:
+# - 上传 Excel/CSV 文件 (POST /2025/upload)
+#   * Excel: 支持多 sheet，每個 sheet 代表一年（例如: 2022_PR, 2023_PR）
+#   * CSV: 需要指定年份參數
+# - 初始化表 (POST /2025/initialize-table)
+# - 查询统计信息 (GET /2025/statistics)
+# - 查询出版物列表 (GET /2025/publications)
+# - 查询单笔数据 (GET /2025/publications/{pr_id})
+# - 删除数据 (DELETE /2025/publications/{pr_id})
+#
+# 示例:
+# 初始化表: POST https://jo-dev.igroupnet.com/2025_api_jo/2025/initialize-table
+# 上传 Excel (多年份): POST https://jo-dev.igroupnet.com/2025_api_jo/2025/upload -F "file=@data.xlsx"
+# 上传 CSV (单年份): POST https://jo-dev.igroupnet.com/2025_api_jo/2025/upload -F "file=@2024.csv" -F "year=2024"
+# 查询统计: GET https://jo-dev.igroupnet.com/2025_api_jo/2025/statistics?year=2024 
+
+# 如果不小心忘记加 &，可以：
+# 1. 按 Ctrl+Z 暂停进程
+# 2. 输入 bg 让它后台运行
+# 3. 输入 disown 解除终端控制
+
+# 或使用启动脚本（推荐）
+chmod +x start_services.sh stop_services.sh status_services.sh check_ai_logs.sh test_ai_service.sh
+./start_services.sh  # 启动所有服务
+./status_services.sh  # 查看服务状态
+./stop_services.sh   # 停止所有服务
+
+# 查看 AI 服务日志
+tail -f maiAgent_test/ai_service.log           # 实时监控日志
+tail -n 100 maiAgent_test/ai_service.log       # 查看最后 100 行
+grep -i error maiAgent_test/ai_service.log     # 查看错误信息
+./check_ai_logs.sh                             # 快速诊断脚本
+
+# 查看主服务日志
+tail -f app.log                                # 实时监控主服务日志
+tail -n 100 app.log                            # 查看最后 100 行
+
+sudo lsof -i :8790
+被占用的話
+
+要檢查要沒有在執行elastic search
+
+ps -ef | grep elasticsearch
+
+要檢查要沒有在執行gunicorn
+
+ps -ef | grep gunicorn
+
+快速一次刪除
+pkill gunicorn
+執行elastic search
+
+sudo systemctl start elasticsearch
+
+先更改預設密碼
+windows
+bin/elasticsearch-setup-passwords interactive
+
+bin/elasticsearch-setup-passwords auto
+
+ubuntu
+elasticsearch-reset-password -u elastic
+
+
+請用docker版 其他版本太繁雜
+https://blog.robertchang.me/2023/09/01/install-elasticsearch
+
+; docker volume create elasticsearch-data
+docker rm -f elastic
+
+
+windows
+docker run --name elastic --net elastic -p 9200:9200 -it -m 2GB -e "xpack.security.enabled=false" -e "discovery.type=single-node" -v D:\elasticsearch-data:/usr/share/elasticsearch/data docker.elastic.co/elasticsearch/elasticsearch:8.15.0
+
+1. 首先，在 D:\elasticsearch-data 目录下创建一个名为 elasticsearch.yml 的文件，内容如下：
+cluster.name: "docker-cluster"
+network.host: 0.0.0.0
+discovery.type: single-node
+xpack.security.enabled: false
+http.cors.enabled: true
+http.cors.allow-origin: "*"
+index.max_result_window: 100000
+index.mapping.total_fields.limit: 10000
+http.max_content_length: 200mb
+thread_pool.write.queue_size: 1000
+
+這裡要建立3個節點
+docker run -d --name es01 --net elastic -p 9200:9200 ^
+-e "node.name=es01" ^
+-e "cluster.name=es-docker-cluster" ^
+-e "discovery.seed_hosts=es02,es03" ^
+-e "cluster.initial_master_nodes=es01,es02,es03" ^
+-e "ES_JAVA_OPTS=-Xms4g -Xmx4g" ^
+-e "xpack.security.enabled=false" ^
+-v D:\elasticsearch-data\es01:/usr/share/elasticsearch/data ^
+-v D:\elasticsearch-data\elasticsearch.yml:/usr/share/elasticsearch/config/elasticsearch.yml ^
+--cpus=2 ^
+-m 6GB ^
+docker.elastic.co/elasticsearch/elasticsearch:8.15.0
+
+docker run -d --name es02 --net elastic -p 9200:9200 ^
+-e "node.name=es01" ^
+-e "cluster.name=es-docker-cluster" ^
+-e "discovery.seed_hosts=es01,es03" ^
+-e "cluster.initial_master_nodes=es01,es02,es03" ^
+-e "ES_JAVA_OPTS=-Xms4g -Xmx4g" ^
+-e "xpack.security.enabled=false" ^
+-v D:\elasticsearch-data\es02:/usr/share/elasticsearch/data ^
+-v D:\elasticsearch-data\elasticsearch.yml:/usr/share/elasticsearch/config/elasticsearch.yml ^
+--cpus=2 ^
+-m 6GB ^
+docker.elastic.co/elasticsearch/elasticsearch:8.15.0
+
+docker run -d --name es03 --net elastic -p 9200:9200 ^
+-e "node.name=es01" ^
+-e "cluster.name=es-docker-cluster" ^
+-e "discovery.seed_hosts=es01,es02" ^
+-e "cluster.initial_master_nodes=es01,es02,es03" ^
+-e "ES_JAVA_OPTS=-Xms4g -Xmx4g" ^
+-e "xpack.security.enabled=false" ^
+-v D:\elasticsearch-data\es03:/usr/share/elasticsearch/data ^
+-v D:\elasticsearch-data\elasticsearch.yml:/usr/share/elasticsearch/config/elasticsearch.yml ^
+--cpus=2 ^
+-m 6GB ^
+docker.elastic.co/elasticsearch/elasticsearch:8.15.0
+
+
+2.windows
+docker run -d --name elastic --net elastic -p 9200:9200 ^
+-m 16GB ^
+-e "node.name=elastic" ^
+-e "cluster.name=es-single-node" ^
+-e "discovery.type=single-node" ^
+-e "ES_JAVA_OPTS=-Xms9g -Xmx9g" ^
+-e "xpack.security.enabled=false" ^
+-v D:\elasticsearch-data\elasticsearch.yml:/usr/share/elasticsearch/config/elasticsearch.yml ^
+-v D:\elasticsearch-data:/usr/share/elasticsearch/data ^
+--cpus=5 ^
+--ulimit memlock=-1:-1 ^
+--ulimit nofile=65535:65535 ^
+docker.elastic.co/elasticsearch/elasticsearch:8.15.0
+
+3.在ubuntu上的設定
+docker run -d --name elastic --restart=unless-stopped --net elastic -p 9200:9200 \
+  -m 16GB \
+  -e "node.name=elastic" \
+  -e "cluster.name=es-single-node" \
+  -e "discovery.type=single-node" \
+  -e "ES_JAVA_OPTS=-Xms9g -Xmx9g" \
+  -e "xpack.security.enabled=false" \
+  -e "network.host=0.0.0.0" \
+  -e "index.number_of_replicas=0" \
+  -e "action.auto_create_index=true" \
+  -e "cluster.routing.allocation.disk.threshold_enabled=false" \
+  -v /etc/elasticsearch/elasticsearch.yml:/usr/share/elasticsearch/config/elasticsearch.yml \
+  -v /var/lib/elasticsearch/data/elasticsearch-data:/usr/share/elasticsearch/data \
+  -v /var/lib/elasticsearch/snapshots:/usr/share/elasticsearch/data/snapshots \
+  --cpus=5 \
+  --ulimit memlock=-1:-1 \
+  --ulimit nofile=65535:65535 \
+  docker.elastic.co/elasticsearch/elasticsearch:8.15.0
+
+4.ubuntu降低效能要求
+docker run -d --name elastic --restart=unless-stopped --net elastic -p 9200:9200 \
+  -m 10GB \
+  -e "node.name=elastic" \
+  -e "cluster.name=es-single-node" \
+  -e "discovery.type=single-node" \
+  -e "ES_JAVA_OPTS=-Xms6g -Xmx6g" \
+  -e "xpack.security.enabled=false" \
+  -e "network.host=0.0.0.0" \
+  -e "cluster.routing.allocation.disk.threshold_enabled=false" \
+  -v /etc/elasticsearch/elasticsearch.yml:/usr/share/elasticsearch/config/elasticsearch.yml \
+  -v /var/lib/elasticsearch/data/elasticsearch-data:/usr/share/elasticsearch/data \
+  -v /var/lib/elasticsearch/snapshots:/usr/share/elasticsearch/data/snapshots \
+  --cpus=2 \
+  --ulimit memlock=-1:-1 \
+  --ulimit nofile=65535:65535 \
+  docker.elastic.co/elasticsearch/elasticsearch:8.15.0
+
+
+
+
+docker run -d --name elastic-kibana --net elastic -p 5601:5601 kibana:8.15.0
+
+從上次的index進度繼續(如果他有錯誤)
+python run_full_index.py
+
+如果你想刪除現有的索引並重新創建：
+python run_full_index.py --recreate
+
+
+要更新的table external link 還要新增欄位scope
+jo_meta_apc
+jo_meta_journalfinder_description
+pg_dump -h localhost -p 5432 -U postgres -t jo_meta_apc -t jo_meta_external_link -t jo_meta_journalfinder_description jo_lens_2024 > jo_meta_table_backup.sql
+
+
+pg_dump -h localhost -p 5432 -U postgres -t jo_meta_journalfinder_description jo_lens_2024 > jo_meta_table_backup_jfd.sql
+psql -h localhost -p 5455 -U postgres -W -d jo_lens_2024 -v ON_ERROR_STOP=1 < D:\jo_meta_table_backup_jfd.sql
+
+pg_dump -h localhost -p 5432 -U postgres -t jo_meta_description jo_lens_2024 > jo_meta_table_backup_description.sql
+
+psql -h localhost -p 5455 -U postgres -W -d jo_lens_2024 -v ON_ERROR_STOP=1 < D:\jo_meta_table_backup_description.sql

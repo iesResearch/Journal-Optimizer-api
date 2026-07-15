@@ -1,0 +1,171 @@
+-- ========================================
+-- 修復文章出版年份 - 使用 journal_pub_total 表
+-- ========================================
+
+-- 第一步：分析當前狀況
+SELECT 
+    'articles 表當前年份分佈' as analysis,
+    year_published,
+    COUNT(*) as count
+FROM articles 
+GROUP BY year_published 
+ORDER BY year_published;
+
+-- 第二步：檢查 journal_pub_total 表的數據結構
+SELECT 
+    'journal_pub_total 表基本信息' as info,
+    COUNT(*) as total_records,
+    COUNT(DISTINCT issn) as unique_issns,
+    COUNT(CASE WHEN response IS NOT NULL THEN 1 END) as records_with_response
+FROM journal_pub_total;
+
+-- 第三步：測試從 response JSON 中提取年份
+WITH year_test AS (
+    SELECT 
+        issn,
+        jsonb_array_length(response) as array_length,
+        -- 測試提取第一篇文章的年份
+        CASE 
+            WHEN jsonb_typeof(response) = 'array' 
+                 AND jsonb_array_length(response) > 0
+                 AND response->0 ? 'year_published'
+            THEN (response->0->>'year_published')::int
+            WHEN jsonb_typeof(response) = 'array' 
+                 AND jsonb_array_length(response) > 0
+                 AND response->0 ? 'date_published_parts'
+                 AND jsonb_typeof(response->0->'date_published_parts') = 'array'
+                 AND jsonb_array_length(response->0->'date_published_parts') > 0
+            THEN (response->0->'date_published_parts'->>0)::int
+        END as sample_year
+    FROM journal_pub_total 
+    WHERE response IS NOT NULL
+    LIMIT 5
+)
+SELECT 
+    '樣本年份提取測試' as test,
+    issn,
+    array_length,
+    sample_year
+FROM year_test;
+
+-- 第四步：分析可以匹配的文章數量
+WITH matchable_articles AS (
+    SELECT DISTINCT a.source_issn
+    FROM articles a
+    INNER JOIN journal_pub_total j ON a.source_issn = j.issn
+    WHERE j.response IS NOT NULL
+)
+SELECT 
+    '可匹配的文章分析' as analysis,
+    COUNT(a.id) as matchable_articles,
+    COUNT(DISTINCT a.source_issn) as unique_issns
+FROM articles a
+WHERE a.source_issn IN (SELECT source_issn FROM matchable_articles);
+
+-- 第五步：詳細匹配分析 - 通過 lens_id
+SELECT 
+    '透過 lens_id 匹配分析' as analysis,
+    COUNT(*) as total_matches
+FROM articles a
+INNER JOIN journal_pub_total j ON a.source_issn = j.issn
+CROSS JOIN LATERAL jsonb_array_elements(j.response) as article_data
+WHERE article_data->>'lens_id' = a.lens_id;
+
+-- ========================================
+-- 實際修復腳本
+-- ========================================
+
+-- 第六步：創建備份
+CREATE TABLE IF NOT EXISTS articles_backup_year_fix AS SELECT * FROM articles;
+
+-- 第七步：執行年份修復
+BEGIN;
+
+WITH year_corrections AS (
+    SELECT 
+        a.id,
+        a.lens_id,
+        a.year_published as current_year,
+        COALESCE(
+            -- 方法1: 從 year_published 字段提取
+            CASE WHEN article_data ? 'year_published' 
+                 THEN (article_data->>'year_published')::int END,
+            -- 方法2: 從 date_published_parts 數組提取
+            CASE WHEN article_data ? 'date_published_parts' 
+                      AND jsonb_typeof(article_data->'date_published_parts') = 'array'
+                      AND jsonb_array_length(article_data->'date_published_parts') > 0
+                 THEN (article_data->'date_published_parts'->>0)::int END,
+            -- 方法3: 從 date_published 字符串提取年份
+            CASE WHEN article_data ? 'date_published' 
+                      AND article_data->>'date_published' LIKE '____-%'
+                 THEN SUBSTRING(article_data->>'date_published', 1, 4)::int END
+        ) as correct_year
+    FROM articles a
+    INNER JOIN journal_pub_total j ON a.source_issn = j.issn
+    CROSS JOIN LATERAL jsonb_array_elements(j.response) as article_data
+    WHERE article_data->>'lens_id' = a.lens_id
+      AND j.response IS NOT NULL
+),
+update_summary AS (
+    UPDATE articles 
+    SET year_published = yc.correct_year,
+        created_time = CURRENT_TIMESTAMP
+    FROM year_corrections yc
+    WHERE articles.id = yc.id 
+      AND yc.correct_year IS NOT NULL 
+      AND yc.correct_year != yc.current_year
+    RETURNING articles.id, yc.correct_year as new_year, yc.current_year as old_year
+)
+SELECT 
+    '修復完成' as status,
+    COUNT(*) as updated_count,
+    MIN(new_year) as earliest_year,
+    MAX(new_year) as latest_year,
+    string_agg(DISTINCT new_year::text, ', ' ORDER BY new_year::text) as all_years
+FROM update_summary;
+
+COMMIT;
+
+-- 第八步：驗證修復結果
+SELECT 
+    '修復後年份分佈' as result,
+    year_published,
+    COUNT(*) as count
+FROM articles 
+GROUP BY year_published 
+ORDER BY year_published;
+
+-- 第九步：檢查未能修復的文章
+SELECT 
+    '未能修復的文章' as check,
+    COUNT(*) as still_2024_count
+FROM articles 
+WHERE year_published = 2024;
+
+-- 第十步：顯示修復統計
+WITH before_after AS (
+    SELECT 
+        'before' as status,
+        year_published,
+        COUNT(*) as count
+    FROM articles_backup_year_fix 
+    GROUP BY year_published
+    
+    UNION ALL
+    
+    SELECT 
+        'after' as status,
+        year_published,
+        COUNT(*) as count
+    FROM articles 
+    GROUP BY year_published
+)
+SELECT 
+    '修復前後對比' as comparison,
+    year_published,
+    MAX(CASE WHEN status = 'before' THEN count END) as before_count,
+    MAX(CASE WHEN status = 'after' THEN count END) as after_count,
+    MAX(CASE WHEN status = 'after' THEN count END) - MAX(CASE WHEN status = 'before' THEN count END) as difference
+FROM before_after
+GROUP BY year_published
+ORDER BY year_published;

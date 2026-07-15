@@ -1,0 +1,211 @@
+-- ========================================
+-- 正式版：全部 ISSN 批量修復（簡化版）
+-- 假設所有 response 都非空
+-- ========================================
+
+DO $$
+DECLARE
+    r RECORD;
+    v_article_data JSONB;
+    v_author_data JSONB;
+    v_affiliation_data JSONB;
+    v_lens_id TEXT;
+    v_author_id INT;
+    v_inserted_articles INT;
+    v_updated_articles INT;
+    v_inserted_affiliations INT;
+    batch_size INT := 50; -- 可依需求調整
+    article_counter INT := 0;
+    affiliation_counter INT := 0;
+    total_issns INT;
+    issn_counter INT := 0;
+    t0 TIMESTAMP := clock_timestamp();
+BEGIN
+    -- 計算總 ISSN 數量
+    SELECT COUNT(DISTINCT issn) INTO total_issns
+    FROM journal_pub_total;
+
+    RAISE NOTICE '🚀 開始修復，總共處理 % 個 ISSN', total_issns;
+
+    -- 遍歷全部 ISSN
+    FOR r IN
+        SELECT DISTINCT issn
+        FROM journal_pub_total
+    LOOP
+        issn_counter := issn_counter + 1;
+        RAISE NOTICE '🔹 [%/%] 開始修復 ISSN: %', issn_counter, total_issns, r.issn;
+
+        -- 初始化計數
+        v_inserted_articles := 0;
+        v_updated_articles := 0;
+        v_inserted_affiliations := 0;
+        article_counter := 0;
+        affiliation_counter := 0;
+
+        -- =========================
+        -- 文章修復
+        -- =========================
+        FOR v_article_data IN
+            SELECT jsonb_array_elements(j.response) AS article_data
+            FROM journal_pub_total j
+            WHERE j.issn = r.issn
+        LOOP
+            v_lens_id := v_article_data->>'lens_id';
+            IF v_lens_id IS NULL OR v_lens_id = '' THEN
+                CONTINUE;
+            END IF;
+
+            IF EXISTS(SELECT 1 FROM articles WHERE lens_id=v_lens_id AND source_issn=r.issn) THEN
+                v_updated_articles := v_updated_articles + 1;
+            ELSE
+                INSERT INTO articles(
+                    lens_id, title, abstract, volume, issue, start_page, end_page,
+                    author_count, publication_type, date_published, year_published,
+                    created_at, languages, source_issn, references_count
+                )
+                SELECT
+                    v_lens_id,
+                    v_article_data->>'title',
+                    v_article_data->>'abstract',
+                    v_article_data->>'volume',
+                    v_article_data->>'issue',
+                    v_article_data->>'start_page',
+                    v_article_data->>'end_page',
+                    (v_article_data->>'author_count')::INT,
+                    v_article_data->>'publication_type',
+                    (v_article_data->>'date_published')::TIMESTAMP,
+                    (v_article_data->>'year_published')::INT,
+                    COALESCE((v_article_data->>'created')::TIMESTAMP, NOW()),
+                    (SELECT ARRAY(SELECT jsonb_array_elements_text(v_article_data->'languages'))),
+                    r.issn,
+                    (v_article_data->>'references_count')::INT;
+
+                v_inserted_articles := v_inserted_articles + 1;
+            END IF;
+
+            article_counter := article_counter + 1;
+            IF article_counter % batch_size = 0 THEN
+                COMMIT;
+                RAISE NOTICE '   📝 ISSN % 已處理 % 筆文章（插入 %，跳過 %）', r.issn, article_counter, v_inserted_articles, v_updated_articles;
+            END IF;
+        END LOOP;
+        COMMIT;
+        RAISE NOTICE '✅ ISSN % articles 修復完成：插入 %，跳過 %', r.issn, v_inserted_articles, v_updated_articles;
+
+        -- =========================
+        -- 作者隸屬修復
+        -- =========================
+        DELETE FROM author_affiliations WHERE source_issn=r.issn;
+
+        FOR v_article_data IN
+            SELECT jsonb_array_elements(j.response) AS article_data
+            FROM journal_pub_total j
+            WHERE j.issn = r.issn
+        LOOP
+            v_lens_id := v_article_data->>'lens_id';
+            IF v_lens_id IS NULL OR v_lens_id = '' THEN
+                CONTINUE;
+            END IF;
+
+            v_author_id := 0;
+            FOR v_author_data IN SELECT jsonb_array_elements(v_article_data->'authors')
+            LOOP
+                v_author_id := v_author_id + 1;
+                FOR v_affiliation_data IN SELECT jsonb_array_elements(v_author_data->'affiliations')
+                LOOP
+                    IF v_affiliation_data->>'country_code' IS NOT NULL THEN
+                        INSERT INTO author_affiliations(
+                            lens_id, author_id, country_code, name, grid_id, name_original, source_issn
+                        ) VALUES (
+                            v_lens_id,
+                            v_author_id,
+                            v_affiliation_data->>'country_code',
+                            v_affiliation_data->>'name',
+                            v_affiliation_data->>'grid_id',
+                            v_affiliation_data->>'name_original',
+                            r.issn
+                        );
+                        v_inserted_affiliations := v_inserted_affiliations + 1;
+                        affiliation_counter := affiliation_counter + 1;
+                    END IF;
+
+                    IF affiliation_counter % batch_size = 0 THEN
+                        COMMIT;
+                        RAISE NOTICE '   🏢 ISSN % 已插入 % 筆作者隸屬', r.issn, affiliation_counter;
+                    END IF;
+                END LOOP;
+            END LOOP;
+        END LOOP;
+        COMMIT;
+        RAISE NOTICE '✅ ISSN % author_affiliations 修復完成：插入 %', r.issn, v_inserted_affiliations;
+
+        -- =========================
+        -- 國際合作率更新
+        -- =========================
+        WITH article_countries AS (
+    SELECT 
+        a.lens_id,
+        a.year_published,
+        array_agg(DISTINCT aa.country_code) FILTER (WHERE aa.country_code IS NOT NULL) AS countries,
+        COUNT(DISTINCT aa.country_code) FILTER (WHERE aa.country_code IS NOT NULL) AS country_count
+    FROM articles a
+    LEFT JOIN author_affiliations aa ON a.lens_id = aa.lens_id
+    WHERE a.source_issn = r.issn
+    GROUP BY a.lens_id, a.year_published
+),
+collaboration_stats AS (
+    SELECT 
+        COUNT(*) AS total_papers,
+        COUNT(*) FILTER (WHERE country_count > 1) AS international_papers,
+        ROUND(COUNT(*) FILTER (WHERE country_count > 1)::NUMERIC / COUNT(*), 4) AS international_ratio
+    FROM article_countries
+),
+country_stats AS (
+    SELECT unnest(countries) AS country, COUNT(*) AS paper_count
+    FROM article_countries
+    WHERE countries IS NOT NULL
+    GROUP BY unnest(countries)
+),
+collaboration_country_stats AS (
+    SELECT unnest(countries) AS country, COUNT(*) AS collab_count
+    FROM article_countries
+    WHERE country_count > 1 AND countries IS NOT NULL
+    GROUP BY unnest(countries)
+),
+yearly_stats AS (
+    SELECT year_published, COUNT(*) AS total_papers,
+           COUNT(*) FILTER (WHERE country_count > 1) AS international_papers
+    FROM article_countries
+    WHERE year_published IS NOT NULL
+    GROUP BY year_published
+)
+INSERT INTO jo_meta_international_collaboration(
+    issn, total_papers, international_papers, international_ratio,
+    country_counts, country_collaborations, yearly_data
+)
+SELECT 
+    r.issn, cs.total_papers, cs.international_papers, cs.international_ratio,
+    (SELECT jsonb_object_agg(country, paper_count) 
+     FROM country_stats 
+     WHERE country IS NOT NULL),
+    (SELECT jsonb_object_agg(country, collab_count) 
+     FROM collaboration_country_stats 
+     WHERE country IS NOT NULL),
+    (SELECT jsonb_object_agg(year_published::TEXT,
+             jsonb_build_object('total_papers', total_papers, 'international_papers', international_papers))
+     FROM yearly_stats
+     WHERE year_published IS NOT NULL)
+FROM collaboration_stats cs
+ON CONFLICT (issn) DO UPDATE
+    SET total_papers = EXCLUDED.total_papers,
+        international_papers = EXCLUDED.international_papers,
+        international_ratio = EXCLUDED.international_ratio,
+        country_counts = EXCLUDED.country_counts,
+        country_collaborations = EXCLUDED.country_collaborations,
+        yearly_data = EXCLUDED.yearly_data;
+
+RAISE NOTICE '🌐 ISSN % 國際合作率更新完成', r.issn;
+    END LOOP;
+
+    RAISE NOTICE '🎉 全部 ISSN 修復完成，總耗時: %', clock_timestamp() - t0;
+END $$;
